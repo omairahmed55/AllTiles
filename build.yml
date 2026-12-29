@@ -1,0 +1,650 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate project files
+        run: |
+          set -e
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.alltiles"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.alltiles"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+
+          dependencies {
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("com.google.android.material:material:1.12.0")
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+
+              <!-- Data tile: read mobile / Wi-Fi usage -->
+              <uses-permission
+                  android:name="android.permission.PACKAGE_USAGE_STATS"
+                  tools:ignore="ProtectedPermissions" />
+
+              <!-- Shortcuts tile: find Motorola system pages by class name -->
+              <uses-permission
+                  android:name="android.permission.QUERY_ALL_PACKAGES"
+                  tools:ignore="QueryAllPackagesPermission" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@drawable/ic_app"
+                  android:label="All Tiles"
+                  android:theme="@style/Theme.AllTiles">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <!-- Transparent screen that hosts the bottom sheet -->
+                  <activity
+                      android:name=".ShortcutsSheetActivity"
+                      android:exported="false"
+                      android:excludeFromRecents="true"
+                      android:noHistory="true"
+                      android:taskAffinity=""
+                      android:theme="@style/Theme.AllTiles.Sheet" />
+
+                  <service
+                      android:name=".DataTileService"
+                      android:exported="true"
+                      android:icon="@drawable/ic_tile_data"
+                      android:label="Data usage"
+                      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+                      <intent-filter>
+                          <action android:name="android.service.quicksettings.action.QS_TILE" />
+                      </intent-filter>
+                  </service>
+
+                  <service
+                      android:name=".ClockTileService"
+                      android:exported="true"
+                      android:icon="@drawable/ic_tile_clock"
+                      android:label="City Time"
+                      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+                      <intent-filter>
+                          <action android:name="android.service.quicksettings.action.QS_TILE" />
+                      </intent-filter>
+                  </service>
+
+                  <service
+                      android:name=".ShortcutsTileService"
+                      android:exported="true"
+                      android:icon="@drawable/ic_tile_shortcuts"
+                      android:label="Phone shortcuts"
+                      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+                      <intent-filter>
+                          <action android:name="android.service.quicksettings.action.QS_TILE" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/Cities.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import java.util.TimeZone
+
+          val COUNTRIES = listOf(
+              "India" to "Asia/Kolkata",
+              "Saudi Arabia" to "Asia/Riyadh",
+              "United Arab Emirates" to "Asia/Dubai",
+              "Pakistan" to "Asia/Karachi",
+              "Bangladesh" to "Asia/Dhaka",
+              "Sri Lanka" to "Asia/Colombo",
+              "Nepal" to "Asia/Kathmandu",
+              "Philippines" to "Asia/Manila",
+              "Indonesia" to "Asia/Jakarta",
+              "Malaysia" to "Asia/Kuala_Lumpur",
+              "Singapore" to "Asia/Singapore",
+              "China" to "Asia/Shanghai",
+              "Japan" to "Asia/Tokyo",
+              "South Korea" to "Asia/Seoul",
+              "Qatar" to "Asia/Qatar",
+              "Kuwait" to "Asia/Kuwait",
+              "Bahrain" to "Asia/Bahrain",
+              "Oman" to "Asia/Muscat",
+              "Jordan" to "Asia/Amman",
+              "Turkey" to "Europe/Istanbul",
+              "Egypt" to "Africa/Cairo",
+              "Nigeria" to "Africa/Lagos",
+              "South Africa" to "Africa/Johannesburg",
+              "United Kingdom" to "Europe/London",
+              "Germany" to "Europe/Berlin",
+              "France" to "Europe/Paris",
+              "Russia (Moscow)" to "Europe/Moscow",
+              "USA (New York)" to "America/New_York",
+              "USA (Los Angeles)" to "America/Los_Angeles",
+              "Canada (Toronto)" to "America/Toronto",
+              "Brazil (São Paulo)" to "America/Sao_Paulo",
+              "Australia (Sydney)" to "Australia/Sydney",
+          )
+
+          fun formatTime(zoneId: String): String =
+              SimpleDateFormat("h:mm a", Locale.ENGLISH).apply {
+                  timeZone = TimeZone.getTimeZone(zoneId)
+              }.format(Date())
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/ClockTileService.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.os.Handler
+          import android.os.Looper
+          import android.service.quicksettings.Tile
+          import android.service.quicksettings.TileService
+
+          class ClockTileService : TileService() {
+
+              private val handler = Handler(Looper.getMainLooper())
+              private val ticker = object : Runnable {
+                  override fun run() {
+                      refresh()
+                      handler.postDelayed(this, 1000 - System.currentTimeMillis() % 1000)
+                  }
+              }
+
+              override fun onStartListening() {
+                  super.onStartListening()
+                  handler.post(ticker)
+              }
+
+              override fun onStopListening() {
+                  handler.removeCallbacks(ticker)
+                  super.onStopListening()
+              }
+
+              private fun refresh() {
+                  val tile = qsTile ?: return
+                  val prefs = getSharedPreferences("city_tile", MODE_PRIVATE)
+                  val name = prefs.getString("name", "India")!!
+                  val zone = prefs.getString("zone", "Asia/Kolkata")!!
+
+                  tile.state = Tile.STATE_ACTIVE
+                  tile.label = formatTime(zone)
+                  tile.subtitle = name
+                  tile.updateTile()
+              }
+
+              // Tapping opens the app so you can change the country.
+              override fun onClick() {
+                  super.onClick()
+                  launchAndCollapse(MainActivity::class.java)
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/DataTileService.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.app.usage.NetworkStatsManager
+          import android.content.Context
+          import android.net.ConnectivityManager
+          import android.service.quicksettings.Tile
+          import android.service.quicksettings.TileService
+          import android.text.format.Formatter
+          import java.util.Calendar
+
+          class DataTileService : TileService() {
+
+              private var accessOk = true
+
+              override fun onStartListening() = refresh()
+              override fun onTileAdded() = refresh()
+
+              override fun onClick() {
+                  super.onClick()
+                  // If usage access is missing, open the app so it can be granted.
+                  if (!accessOk) launchAndCollapse(MainActivity::class.java) else refresh()
+              }
+
+              private fun refresh() {
+                  val tile = qsTile ?: return
+                  val mobile = usage(ConnectivityManager.TYPE_MOBILE)
+                  val wifi = usage(ConnectivityManager.TYPE_WIFI)
+
+                  if (mobile < 0 || wifi < 0) {
+                      accessOk = false
+                      tile.label = "Data usage"
+                      tile.subtitle = "Open app, grant access"
+                      tile.state = Tile.STATE_INACTIVE
+                  } else {
+                      accessOk = true
+                      tile.label = "Mobile: " + Formatter.formatShortFileSize(this, mobile)
+                      tile.subtitle = "Wi-Fi: " + Formatter.formatShortFileSize(this, wifi)
+                      tile.state = Tile.STATE_ACTIVE
+                  }
+                  tile.updateTile()
+              }
+
+              private fun startOfToday(): Long = Calendar.getInstance().apply {
+                  set(Calendar.HOUR_OF_DAY, 0)
+                  set(Calendar.MINUTE, 0)
+                  set(Calendar.SECOND, 0)
+                  set(Calendar.MILLISECOND, 0)
+              }.timeInMillis
+
+              private fun usage(type: Int): Long = try {
+                  val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+                  val b = nsm.querySummaryForDevice(type, null, startOfToday(), System.currentTimeMillis())
+                  b.rxBytes + b.txBytes
+              } catch (e: Exception) {
+                  -1L
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/MainActivity.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.app.StatusBarManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.graphics.drawable.Icon
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.View
+          import android.widget.AdapterView
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Spinner
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+
+          class MainActivity : AppCompatActivity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val prefs = getSharedPreferences("city_tile", MODE_PRIVATE)
+                  val pad = (24 * resources.displayMetrics.density).toInt()
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad * 2, pad, pad)
+                  }
+                  fun heading(t: String) = TextView(this).apply {
+                      text = t; textSize = 20f; setPadding(0, pad, 0, pad / 3)
+                  }
+                  fun body(t: String) = TextView(this).apply { text = t; textSize = 14f }
+
+                  // --- Data usage ---
+                  val grant = Button(this).apply {
+                      text = "Grant usage access"
+                      setOnClickListener { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                  }
+                  root.addView(heading("Data usage tile"))
+                  root.addView(body("Tap the button, find All Tiles in the list and allow usage access."))
+                  root.addView(grant)
+
+                  // --- City time ---
+                  val spinner = Spinner(this)
+                  val preview = TextView(this).apply { textSize = 28f; setPadding(0, pad / 2, 0, pad / 2) }
+                  root.addView(heading("City time tile"))
+                  root.addView(spinner)
+                  root.addView(preview)
+
+                  spinner.adapter = ArrayAdapter(
+                      this, android.R.layout.simple_spinner_dropdown_item, COUNTRIES.map { it.first }
+                  )
+                  val saved = prefs.getString("name", "India")
+                  spinner.setSelection(COUNTRIES.indexOfFirst { it.first == saved }.coerceAtLeast(0))
+                  spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                          val (name, zone) = COUNTRIES[pos]
+                          prefs.edit().putString("name", name).putString("zone", zone).apply()
+                          preview.text = "$name\n${formatTime(zone)}"
+                      }
+                      override fun onNothingSelected(p: AdapterView<*>?) {}
+                  }
+
+                  // --- Add tiles ---
+                  root.addView(heading("Add tiles to Quick Settings"))
+                  fun addButton(label: String, service: Class<*>, iconRes: Int) {
+                      root.addView(Button(this).apply {
+                          text = "Add \"$label\""
+                          setOnClickListener {
+                              if (Build.VERSION.SDK_INT >= 33) {
+                                  getSystemService(StatusBarManager::class.java).requestAddTileService(
+                                      ComponentName(this@MainActivity, service),
+                                      label,
+                                      Icon.createWithResource(this@MainActivity, iconRes),
+                                      mainExecutor
+                                  ) { _ -> }
+                              } else {
+                                  Toast.makeText(
+                                      this@MainActivity,
+                                      "Swipe down twice, tap the pencil and drag \"$label\" in",
+                                      Toast.LENGTH_LONG
+                                  ).show()
+                              }
+                          }
+                      })
+                  }
+                  addButton("Data usage", DataTileService::class.java, R.drawable.ic_tile_data)
+                  addButton("City Time", ClockTileService::class.java, R.drawable.ic_tile_clock)
+                  addButton("Phone shortcuts", ShortcutsTileService::class.java, R.drawable.ic_tile_shortcuts)
+                  root.addView(body(
+                      "If a button does nothing: swipe down twice, tap the pencil icon and drag the tile in."
+                  ))
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/ShortcutsSheetActivity.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.drawable.Drawable
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import com.google.android.material.bottomsheet.BottomSheetBehavior
+          import com.google.android.material.bottomsheet.BottomSheetDialog
+
+          /**
+           * One row of the bottom sheet.
+           * [classSuffix] is matched against every installed activity's class name, so the
+           * package name is not needed. [fallback] is used if no match is found.
+           */
+          private class Shortcut(
+              val label: String,
+              val classSuffix: String,
+              val fallbackAction: String? = null,
+          )
+
+          private val SHORTCUTS = listOf(
+              Shortcut("Battery Settings", "Settings\$PowerUsageSummaryActivity", Settings.ACTION_BATTERY_SAVER_SETTINGS),
+              Shortcut("Battery Optimisation", "Settings\$AppBatteryUsageActivity", Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+              Shortcut("Fast Charging", "CoreSettingsExt\$ChargeBoostActivity"),
+              Shortcut("Dual SIM Settings", "MultiSimSettingsSuggestion", Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+              Shortcut("Icon Pack Settings", "IconPacksActivity"),
+          )
+
+          class ShortcutsSheetActivity : AppCompatActivity() {
+
+              private lateinit var dialog: BottomSheetDialog
+
+              @Suppress("DEPRECATION")
+              private fun findActivity(suffix: String): ComponentName? {
+                  val pm = packageManager
+                  val packages = try {
+                      pm.getInstalledPackages(PackageManager.GET_ACTIVITIES)
+                  } catch (e: Exception) {
+                      return null
+                  }
+                  for (pkg in packages) {
+                      val match = pkg.activities?.firstOrNull { it.name.endsWith(suffix) }
+                      if (match != null) return ComponentName(pkg.packageName, match.name)
+                  }
+                  return null
+              }
+
+              private fun dp(v: Int) = TypedValue.applyDimension(
+                  TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
+              ).toInt()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val pm = packageManager
+                  val list = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(0, dp(16), 0, dp(24))
+                  }
+
+                  val ripple = TypedValue().also {
+                      theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
+                  }
+
+                  for (item in SHORTCUTS) {
+                      val component = findActivity(item.classSuffix)
+                      val icon: Drawable? = component?.let {
+                          try { pm.getActivityIcon(it) } catch (e: Exception) { null }
+                      }
+
+                      val row = LinearLayout(this).apply {
+                          orientation = LinearLayout.HORIZONTAL
+                          gravity = Gravity.CENTER_VERTICAL
+                          setPadding(dp(24), dp(12), dp(24), dp(12))
+                          setBackgroundResource(ripple.resourceId)
+                          isClickable = true
+                          isFocusable = true
+                          alpha = if (component != null || item.fallbackAction != null) 1f else 0.5f
+                      }
+                      val img = ImageView(this).apply {
+                          setImageDrawable(icon ?: getDrawable(R.drawable.ic_tile_shortcuts)?.mutate()?.also {
+                              it.setTint(0xFF888888.toInt())
+                          })
+                          layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                      }
+                      val text = TextView(this).apply {
+                          this.text = item.label
+                          setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                          setPadding(dp(16), 0, 0, 0)
+                      }
+                      row.addView(img)
+                      row.addView(text)
+                      row.setOnClickListener { open(item, component) }
+                      list.addView(row)
+                  }
+
+                  dialog = BottomSheetDialog(this).apply {
+                      setContentView(list)
+                      setOnDismissListener { finish() }
+                      behavior.state = BottomSheetBehavior.STATE_EXPANDED
+                      behavior.skipCollapsed = true
+                      show()
+                  }
+              }
+
+              private fun open(item: Shortcut, component: ComponentName?) {
+                  val intents = buildList {
+                      if (component != null) add(Intent().setComponent(component))
+                      item.fallbackAction?.let { add(Intent(it)) }
+                  }
+                  for (i in intents) {
+                      try {
+                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          startActivity(i)
+                          dialog.dismiss()
+                          return
+                      } catch (e: Exception) {
+                          // try the next option
+                      }
+                  }
+                  Toast.makeText(this, "Can't open ${item.label} on this phone", Toast.LENGTH_LONG).show()
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/ShortcutsTileService.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.service.quicksettings.Tile
+          import android.service.quicksettings.TileService
+
+          class ShortcutsTileService : TileService() {
+
+              override fun onStartListening() {
+                  super.onStartListening()
+                  qsTile?.let {
+                      it.state = Tile.STATE_INACTIVE
+                      it.label = "Phone shortcuts"
+                      it.subtitle = "Battery, SIM, charging"
+                      it.updateTile()
+                  }
+              }
+
+              override fun onClick() {
+                  super.onClick()
+                  launchAndCollapse(ShortcutsSheetActivity::class.java)
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/TileLaunch.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.app.PendingIntent
+          import android.content.Intent
+          import android.os.Build
+          import android.service.quicksettings.TileService
+
+          /** Opens an activity from a tile tap and closes the notification shade. */
+          fun TileService.launchAndCollapse(target: Class<*>) {
+              val intent = Intent(this, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              if (Build.VERSION.SDK_INT >= 34) {
+                  startActivityAndCollapse(
+                      PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+                  )
+              } else {
+                  @Suppress("DEPRECATION")
+                  startActivityAndCollapse(intent)
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_app.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp"
+              android:viewportWidth="48" android:viewportHeight="48">
+              <path android:fillColor="#FF2196F3"
+                  android:pathData="M10,6h28a4,4 0 0 1 4,4v28a4,4 0 0 1 -4,4H10a4,4 0 0 1 -4,-4V10a4,4 0 0 1 4,-4z" />
+              <path android:fillColor="#FFFFFFFF"
+                  android:pathData="M12,12h10v10H12z M26,12h10v10H26z M12,26h10v10H12z M26,26h10v10H26z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_tile_clock.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF"
+                  android:pathData="M12,2C6.5,2 2,6.5 2,12s4.5,10 10,10 10,-4.5 10,-10S17.5,2 12,2zM12,20c-4.4,0 -8,-3.6 -8,-8s3.6,-8 8,-8 8,3.6 8,8 -3.6,8 -8,8zM12.5,7H11v6l5.2,3.2 0.8,-1.3 -4.5,-2.7z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_tile_data.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF"
+                  android:pathData="M12,2L6,9h4v6h4V9h4z M6,17h12v2H6z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_tile_shortcuts.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF"
+                  android:pathData="M3,13h2v-2H3v2zM3,17h2v-2H3v2zM3,9h2V7H3v2zM7,13h14v-2H7v2zM7,17h14v-2H7v2zM7,7v2h14V7H7z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.AllTiles" parent="Theme.MaterialComponents.DayNight.NoActionBar" />
+
+              <style name="Theme.AllTiles.Sheet" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+                  <item name="android:windowIsTranslucent">true</item>
+                  <item name="android:windowBackground">@android:color/transparent</item>
+                  <item name="android:backgroundDimEnabled">false</item>
+                  <item name="android:windowAnimationStyle">@null</item>
+              </style>
+          </resources>
+          EOF_FILE
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF_FILE
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AllTiles"
+          include(":app")
+          EOF_FILE
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AllTiles-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
