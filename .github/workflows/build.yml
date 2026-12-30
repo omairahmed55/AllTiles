@@ -38,6 +38,7 @@ jobs:
           dependencies {
               implementation("androidx.appcompat:appcompat:1.6.1")
               implementation("com.google.android.material:material:1.12.0")
+              implementation("androidx.recyclerview:recyclerview:1.3.2")
           }
           EOF_FILE
           mkdir -p app/src/main
@@ -57,6 +58,7 @@ jobs:
                   tools:ignore="QueryAllPackagesPermission" />
 
               <application
+                  android:name=".App"
                   android:allowBackup="true"
                   android:icon="@drawable/ic_app"
                   android:label="All Tiles"
@@ -116,6 +118,21 @@ jobs:
           </manifest>
           EOF_FILE
           mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/App.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.app.Application
+          import com.google.android.material.color.DynamicColors
+
+          class App : Application() {
+              override fun onCreate() {
+                  super.onCreate()
+                  // Use the phone's wallpaper colours on Android 12+
+                  DynamicColors.applyToActivitiesIfAvailable(this)
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
           cat > app/src/main/java/com/example/alltiles/Cities.kt <<'EOF_FILE'
           package com.example.alltiles
 
@@ -159,8 +176,8 @@ jobs:
               "Australia (Sydney)" to "Australia/Sydney",
           )
 
-          fun formatTime(zoneId: String): String =
-              SimpleDateFormat("h:mm a", Locale.ENGLISH).apply {
+          fun formatTime(zoneId: String, h24: Boolean = false): String =
+              SimpleDateFormat(if (h24) "HH:mm" else "h:mm a", Locale.ENGLISH).apply {
                   timeZone = TimeZone.getTimeZone(zoneId)
               }.format(Date())
           EOF_FILE
@@ -199,8 +216,8 @@ jobs:
                   val name = prefs.getString("name", "India")!!
                   val zone = prefs.getString("zone", "Asia/Kolkata")!!
 
-                  tile.state = Tile.STATE_ACTIVE
-                  tile.label = formatTime(zone)
+                  tile.state = Tile.STATE_INACTIVE   // always "off" colour
+                  tile.label = formatTime(zone, prefs.getBoolean("h24", false))
                   tile.subtitle = name
                   tile.updateTile()
               }
@@ -216,13 +233,10 @@ jobs:
           cat > app/src/main/java/com/example/alltiles/DataTileService.kt <<'EOF_FILE'
           package com.example.alltiles
 
-          import android.app.usage.NetworkStatsManager
-          import android.content.Context
           import android.net.ConnectivityManager
           import android.service.quicksettings.Tile
           import android.service.quicksettings.TileService
           import android.text.format.Formatter
-          import java.util.Calendar
 
           class DataTileService : TileService() {
 
@@ -239,33 +253,67 @@ jobs:
 
               private fun refresh() {
                   val tile = qsTile ?: return
-                  val mobile = usage(ConnectivityManager.TYPE_MOBILE)
-                  val wifi = usage(ConnectivityManager.TYPE_WIFI)
+                  val period = DataUsage.period(this)
+                  val mobile = DataUsage.bytes(this, ConnectivityManager.TYPE_MOBILE, period)
+                  val wifi = DataUsage.bytes(this, ConnectivityManager.TYPE_WIFI, period)
 
                   if (mobile < 0 || wifi < 0) {
                       accessOk = false
                       tile.label = "Data usage"
-                      tile.subtitle = "Open app, grant access"
-                      tile.state = Tile.STATE_INACTIVE
+                      tile.subtitle = "Tap to grant access"
                   } else {
                       accessOk = true
                       tile.label = "Mobile: " + Formatter.formatShortFileSize(this, mobile)
                       tile.subtitle = "Wi-Fi: " + Formatter.formatShortFileSize(this, wifi)
-                      tile.state = Tile.STATE_ACTIVE
                   }
+                  tile.state = Tile.STATE_INACTIVE   // always "off" colour
                   tile.updateTile()
               }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/DataUsage.kt <<'EOF_FILE'
+          package com.example.alltiles
 
-              private fun startOfToday(): Long = Calendar.getInstance().apply {
-                  set(Calendar.HOUR_OF_DAY, 0)
-                  set(Calendar.MINUTE, 0)
-                  set(Calendar.SECOND, 0)
-                  set(Calendar.MILLISECOND, 0)
-              }.timeInMillis
+          import android.app.AppOpsManager
+          import android.app.usage.NetworkStatsManager
+          import android.content.Context
+          import android.os.Process
+          import java.util.Calendar
 
-              private fun usage(type: Int): Long = try {
-                  val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
-                  val b = nsm.querySummaryForDevice(type, null, startOfToday(), System.currentTimeMillis())
+          object DataUsage {
+
+              fun hasAccess(ctx: Context): Boolean {
+                  val ops = ctx.getSystemService(AppOpsManager::class.java)
+                  return ops.unsafeCheckOpNoThrow(
+                      AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName
+                  ) == AppOpsManager.MODE_ALLOWED
+              }
+
+              /** period: "today", "week" (last 7 days) or "month" (since the 1st). */
+              fun periodStart(period: String): Long {
+                  val c = Calendar.getInstance().apply {
+                      set(Calendar.HOUR_OF_DAY, 0)
+                      set(Calendar.MINUTE, 0)
+                      set(Calendar.SECOND, 0)
+                      set(Calendar.MILLISECOND, 0)
+                  }
+                  when (period) {
+                      "week" -> c.add(Calendar.DAY_OF_YEAR, -6)
+                      "month" -> c.set(Calendar.DAY_OF_MONTH, 1)
+                  }
+                  return c.timeInMillis
+              }
+
+              fun period(ctx: Context): String =
+                  ctx.getSharedPreferences("data_tile", Context.MODE_PRIVATE).getString("period", "today")!!
+
+              /** Bytes used, or -1 if it can't be read (usually: access not granted). */
+              fun bytes(ctx: Context, networkType: Int, period: String): Long = try {
+                  val nsm = ctx.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+                  val b = nsm.querySummaryForDevice(
+                      networkType, null, periodStart(period), System.currentTimeMillis()
+                  )
                   b.rxBytes + b.txBytes
               } catch (e: Exception) {
                   -1L
@@ -273,156 +321,136 @@ jobs:
           }
           EOF_FILE
           mkdir -p app/src/main/java/com/example/alltiles
-          cat > app/src/main/java/com/example/alltiles/MainActivity.kt <<'EOF_FILE'
+          cat > app/src/main/java/com/example/alltiles/LinkAdapter.kt <<'EOF_FILE'
           package com.example.alltiles
 
-          import android.app.StatusBarManager
-          import android.content.ComponentName
-          import android.content.Intent
-          import android.graphics.drawable.Icon
-          import android.os.Build
-          import android.os.Bundle
-          import android.provider.Settings
+          import android.view.LayoutInflater
           import android.view.View
-          import android.widget.AdapterView
-          import android.widget.ArrayAdapter
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.ScrollView
-          import android.widget.Spinner
+          import android.view.ViewGroup
           import android.widget.TextView
-          import android.widget.Toast
-          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.RecyclerView
 
-          class MainActivity : AppCompatActivity() {
+          class LinkAdapter(
+              private val items: List<Link>,
+              private val onTest: (Link) -> Unit,
+              private val onEdit: (Int) -> Unit,
+              private val onDelete: (Int) -> Unit,
+          ) : RecyclerView.Adapter<LinkAdapter.VH>() {
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val prefs = getSharedPreferences("city_tile", MODE_PRIVATE)
-                  val pad = (24 * resources.displayMetrics.density).toInt()
+              class VH(v: View) : RecyclerView.ViewHolder(v) {
+                  val name: TextView = v.findViewById(R.id.link_name)
+                  val target: TextView = v.findViewById(R.id.link_target)
+                  val edit: View = v.findViewById(R.id.link_edit)
+                  val delete: View = v.findViewById(R.id.link_delete)
+              }
 
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(pad, pad * 2, pad, pad)
-                  }
-                  fun heading(t: String) = TextView(this).apply {
-                      text = t; textSize = 20f; setPadding(0, pad, 0, pad / 3)
-                  }
-                  fun body(t: String) = TextView(this).apply { text = t; textSize = 14f }
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+                  VH(LayoutInflater.from(parent.context).inflate(R.layout.item_link, parent, false))
 
-                  // --- Data usage ---
-                  val grant = Button(this).apply {
-                      text = "Grant usage access"
-                      setOnClickListener { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-                  }
-                  root.addView(heading("Data usage tile"))
-                  root.addView(body("Tap the button, find All Tiles in the list and allow usage access."))
-                  root.addView(grant)
+              override fun getItemCount() = items.size
 
-                  // --- City time ---
-                  val spinner = Spinner(this)
-                  val preview = TextView(this).apply { textSize = 28f; setPadding(0, pad / 2, 0, pad / 2) }
-                  root.addView(heading("City time tile"))
-                  root.addView(spinner)
-                  root.addView(preview)
-
-                  spinner.adapter = ArrayAdapter(
-                      this, android.R.layout.simple_spinner_dropdown_item, COUNTRIES.map { it.first }
-                  )
-                  val saved = prefs.getString("name", "India")
-                  spinner.setSelection(COUNTRIES.indexOfFirst { it.first == saved }.coerceAtLeast(0))
-                  spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                      override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                          val (name, zone) = COUNTRIES[pos]
-                          prefs.edit().putString("name", name).putString("zone", zone).apply()
-                          preview.text = "$name\n${formatTime(zone)}"
-                      }
-                      override fun onNothingSelected(p: AdapterView<*>?) {}
-                  }
-
-                  // --- Add tiles ---
-                  root.addView(heading("Add tiles to Quick Settings"))
-                  fun addButton(label: String, service: Class<*>, iconRes: Int) {
-                      root.addView(Button(this).apply {
-                          text = "Add \"$label\""
-                          setOnClickListener {
-                              if (Build.VERSION.SDK_INT >= 33) {
-                                  getSystemService(StatusBarManager::class.java).requestAddTileService(
-                                      ComponentName(this@MainActivity, service),
-                                      label,
-                                      Icon.createWithResource(this@MainActivity, iconRes),
-                                      mainExecutor
-                                  ) { _ -> }
-                              } else {
-                                  Toast.makeText(
-                                      this@MainActivity,
-                                      "Swipe down twice, tap the pencil and drag \"$label\" in",
-                                      Toast.LENGTH_LONG
-                                  ).show()
-                              }
-                          }
-                      })
-                  }
-                  addButton("Data usage", DataTileService::class.java, R.drawable.ic_tile_data)
-                  addButton("City Time", ClockTileService::class.java, R.drawable.ic_tile_clock)
-                  addButton("Phone shortcuts", ShortcutsTileService::class.java, R.drawable.ic_tile_shortcuts)
-                  root.addView(body(
-                      "If a button does nothing: swipe down twice, tap the pencil icon and drag the tile in."
-                  ))
-
-                  setContentView(ScrollView(this).apply { addView(root) })
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val link = items[position]
+                  h.name.text = link.name
+                  h.target.text = link.target
+                  fun pos() = h.bindingAdapterPosition
+                  h.itemView.setOnClickListener { if (pos() >= 0) onTest(items[pos()]) }
+                  h.edit.setOnClickListener { if (pos() >= 0) onEdit(pos()) }
+                  h.delete.setOnClickListener { if (pos() >= 0) onDelete(pos()) }
               }
           }
           EOF_FILE
           mkdir -p app/src/main/java/com/example/alltiles
-          cat > app/src/main/java/com/example/alltiles/ShortcutsSheetActivity.kt <<'EOF_FILE'
+          cat > app/src/main/java/com/example/alltiles/Links.kt <<'EOF_FILE'
           package com.example.alltiles
 
           import android.content.ComponentName
+          import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
-          import android.graphics.drawable.Drawable
-          import android.os.Bundle
-          import android.provider.Settings
-          import android.util.TypedValue
-          import android.view.Gravity
-          import android.view.View
-          import android.widget.ImageView
-          import android.widget.LinearLayout
-          import android.widget.TextView
-          import android.widget.Toast
-          import androidx.appcompat.app.AppCompatActivity
-          import com.google.android.material.bottomsheet.BottomSheetBehavior
-          import com.google.android.material.bottomsheet.BottomSheetDialog
+          import android.net.Uri
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          data class Link(val name: String, val target: String)
+
+          /** Saves the list of links on the phone. */
+          object LinkStore {
+              private const val PREFS = "links"
+              private const val KEY = "list"
+
+              fun defaults() = listOf(
+                  Link("Battery Settings", "com.android.settings/.Settings\$PowerUsageSummaryActivity"),
+                  Link("Battery Optimisation", "com.android.settings/.Settings\$AppBatteryUsageActivity"),
+                  Link("Fast Charging", "CoreSettingsExt\$ChargeBoostActivity"),
+                  Link("Dual SIM Settings", "MultiSimSettingsSuggestion"),
+                  Link("Icon Pack Settings", "IconPacksActivity"),
+              )
+
+              fun load(ctx: Context): MutableList<Link> {
+                  val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+                      ?: return defaults().toMutableList()
+                  return try {
+                      val arr = JSONArray(raw)
+                      MutableList(arr.length()) {
+                          val o = arr.getJSONObject(it)
+                          Link(o.getString("name"), o.getString("target"))
+                      }
+                  } catch (e: Exception) {
+                      defaults().toMutableList()
+                  }
+              }
+
+              fun save(ctx: Context, list: List<Link>) {
+                  val arr = JSONArray()
+                  list.forEach { arr.put(JSONObject().put("name", it.name).put("target", it.target)) }
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                      .putString(KEY, arr.toString()).apply()
+              }
+          }
 
           /**
-           * One row of the bottom sheet.
-           * [classSuffix] is matched against every installed activity's class name, so the
-           * package name is not needed. [fallback] is used if no match is found.
+           * Opens a link. Accepted formats:
+           *  - package/Class            e.g. com.android.settings/.Settings$PowerUsageSummaryActivity
+           *  - ClassName only           the app searches your installed apps for it
+           *  - ACTION_NAME              e.g. android.settings.WIFI_SETTINGS
+           *  - web or app address       e.g. https://example.com
            */
-          private class Shortcut(
-              val label: String,
-              val classSuffix: String,
-              val fallbackAction: String? = null,
-          )
+          object LinkLauncher {
 
-          private val SHORTCUTS = listOf(
-              Shortcut("Battery Settings", "Settings\$PowerUsageSummaryActivity", Settings.ACTION_BATTERY_SAVER_SETTINGS),
-              Shortcut("Battery Optimisation", "Settings\$AppBatteryUsageActivity", Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-              Shortcut("Fast Charging", "CoreSettingsExt\$ChargeBoostActivity"),
-              Shortcut("Dual SIM Settings", "MultiSimSettingsSuggestion", Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
-              Shortcut("Icon Pack Settings", "IconPacksActivity"),
-          )
+              fun open(ctx: Context, raw: String): Boolean {
+                  val intent = build(ctx, raw.trim()) ?: return false
+                  return try {
+                      ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      true
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
 
-          class ShortcutsSheetActivity : AppCompatActivity() {
+              private fun build(ctx: Context, t: String): Intent? {
+                  if (t.isEmpty()) return null
+                  return when {
+                      "://" in t -> Intent(Intent.ACTION_VIEW, Uri.parse(t))
+                      '/' in t -> {
+                          val pkg = t.substringBefore('/')
+                          val cls = t.substringAfter('/')
+                          Intent().setComponent(ComponentName(pkg, if (cls.startsWith(".")) pkg + cls else cls))
+                      }
+                      isAction(t) -> Intent(t)
+                      else -> findActivity(ctx, t)?.let { Intent().setComponent(it) }
+                  }
+              }
 
-              private lateinit var dialog: BottomSheetDialog
+              private fun isAction(t: String): Boolean {
+                  val last = t.substringAfterLast('.')
+                  return '.' in t && last.isNotEmpty() && last == last.uppercase() && last.any { it.isLetter() }
+              }
 
               @Suppress("DEPRECATION")
-              private fun findActivity(suffix: String): ComponentName? {
-                  val pm = packageManager
+              private fun findActivity(ctx: Context, suffix: String): ComponentName? {
                   val packages = try {
-                      pm.getInstalledPackages(PackageManager.GET_ACTIVITIES)
+                      ctx.packageManager.getInstalledPackages(PackageManager.GET_ACTIVITIES)
                   } catch (e: Exception) {
                       return null
                   }
@@ -432,58 +460,407 @@ jobs:
                   }
                   return null
               }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/MainActivity.kt <<'EOF_FILE'
+          package com.example.alltiles
 
-              private fun dp(v: Int) = TypedValue.applyDimension(
-                  TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
-              ).toInt()
+          import android.app.StatusBarManager
+          import android.content.ComponentName
+          import android.content.DialogInterface
+          import android.content.Intent
+          import android.graphics.drawable.Icon
+          import android.net.ConnectivityManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Settings
+          import android.text.format.Formatter
+          import android.view.View
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import com.google.android.material.appbar.MaterialToolbar
+          import com.google.android.material.bottomnavigation.BottomNavigationView
+          import com.google.android.material.button.MaterialButton
+          import com.google.android.material.chip.ChipGroup
+          import com.google.android.material.dialog.MaterialAlertDialogBuilder
+          import com.google.android.material.materialswitch.MaterialSwitch
+          import com.google.android.material.snackbar.Snackbar
+          import com.google.android.material.textfield.MaterialAutoCompleteTextView
+          import com.google.android.material.textfield.TextInputEditText
+          import com.google.android.material.textfield.TextInputLayout
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var toolbar: MaterialToolbar
+              private lateinit var nav: BottomNavigationView
+              private lateinit var tabLinks: View
+              private lateinit var tabTiles: View
+              private lateinit var linksEmpty: View
+              private lateinit var adapter: LinkAdapter
+              private lateinit var timePreview: TextView
+              private lateinit var timeCountry: TextView
+              private lateinit var accessStatus: TextView
+              private lateinit var grantAccess: MaterialButton
+              private lateinit var dataPreview: TextView
+
+              private val links = mutableListOf<Link>()
+              private val handler = Handler(Looper.getMainLooper())
+              private val tick = object : Runnable {
+                  override fun run() {
+                      updateTimePreview()
+                      handler.postDelayed(this, 1000)
+                  }
+              }
+
+              private val cityPrefs by lazy { getSharedPreferences("city_tile", MODE_PRIVATE) }
+              private val dataPrefs by lazy { getSharedPreferences("data_tile", MODE_PRIVATE) }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  toolbar = findViewById(R.id.toolbar)
+                  nav = findViewById(R.id.bottom_nav)
+                  tabLinks = findViewById(R.id.tab_links)
+                  tabTiles = findViewById(R.id.tab_tiles)
+
+                  toolbar.inflateMenu(R.menu.main)
+                  toolbar.setOnMenuItemClickListener {
+                      when (it.itemId) {
+                          R.id.action_add -> { showLinkDialog(null, -1); true }
+                          R.id.action_restore -> { confirmRestore(); true }
+                          else -> false
+                      }
+                  }
+                  nav.setOnItemSelectedListener { showTab(it.itemId == R.id.nav_links); true }
+
+                  setupLinks()
+                  setupTime()
+                  setupData()
+
+                  showTab(nav.selectedItemId == R.id.nav_links)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  updateData()
+                  handler.post(tick)
+              }
+
+              override fun onPause() {
+                  handler.removeCallbacks(tick)
+                  super.onPause()
+              }
+
+              private fun showTab(onLinks: Boolean) {
+                  tabLinks.visibility = if (onLinks) View.VISIBLE else View.GONE
+                  tabTiles.visibility = if (onLinks) View.GONE else View.VISIBLE
+                  toolbar.title = if (onLinks) "Links" else "Time & Data"
+                  toolbar.menu.findItem(R.id.action_add)?.isVisible = onLinks
+                  toolbar.menu.findItem(R.id.action_restore)?.isVisible = onLinks
+              }
+
+              // ------------------------------------------------------------ LINKS
+
+              private fun setupLinks() {
+                  links.addAll(LinkStore.load(this))
+                  linksEmpty = findViewById(R.id.links_empty)
+                  adapter = LinkAdapter(
+                      links,
+                      onTest = { testLink(it.target, it.name) },
+                      onEdit = { showLinkDialog(links[it], it) },
+                      onDelete = { deleteLink(it) },
+                  )
+                  findViewById<RecyclerView>(R.id.links_list).apply {
+                      layoutManager = LinearLayoutManager(this@MainActivity)
+                      adapter = this@MainActivity.adapter
+                  }
+                  findViewById<View>(R.id.add_links_tile).setOnClickListener {
+                      requestTile(ShortcutsTileService::class.java, "Phone settings", R.drawable.ic_nav_links)
+                  }
+                  refreshEmpty()
+              }
+
+              private fun persistLinks() {
+                  LinkStore.save(this, links)
+                  refreshEmpty()
+              }
+
+              private fun refreshEmpty() {
+                  linksEmpty.visibility = if (links.isEmpty()) View.VISIBLE else View.GONE
+              }
+
+              private fun testLink(target: String, name: String) {
+                  if (!LinkLauncher.open(this, target)) {
+                      Toast.makeText(this, "Couldn't open $name. Check the link.", Toast.LENGTH_LONG).show()
+                  }
+              }
+
+              private fun deleteLink(pos: Int) {
+                  val removed = links.removeAt(pos)
+                  adapter.notifyItemRemoved(pos)
+                  persistLinks()
+                  Snackbar.make(findViewById(android.R.id.content), "Deleted ${removed.name}", Snackbar.LENGTH_LONG)
+                      .setAnchorView(nav)
+                      .setAction("Undo") {
+                          val idx = pos.coerceAtMost(links.size)
+                          links.add(idx, removed)
+                          adapter.notifyItemInserted(idx)
+                          persistLinks()
+                      }.show()
+              }
+
+              private fun confirmRestore() {
+                  MaterialAlertDialogBuilder(this)
+                      .setTitle("Restore default links?")
+                      .setMessage("This replaces your current list with the original five links.")
+                      .setPositiveButton("Restore") { _, _ ->
+                          links.clear()
+                          links.addAll(LinkStore.defaults())
+                          adapter.notifyDataSetChanged()
+                          persistLinks()
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun showLinkDialog(existing: Link?, index: Int) {
+                  val view = layoutInflater.inflate(R.layout.dialog_link, null)
+                  val nameLayout = view.findViewById<TextInputLayout>(R.id.layout_name)
+                  val linkLayout = view.findViewById<TextInputLayout>(R.id.layout_link)
+                  val nameIn = view.findViewById<TextInputEditText>(R.id.input_name)
+                  val linkIn = view.findViewById<TextInputEditText>(R.id.input_link)
+                  existing?.let { nameIn.setText(it.name); linkIn.setText(it.target) }
+
+                  val dlg = MaterialAlertDialogBuilder(this)
+                      .setTitle(if (existing == null) "Add link" else "Edit link")
+                      .setView(view)
+                      .setPositiveButton(if (existing == null) "Add" else "Save", null)
+                      .setNeutralButton("Test", null)
+                      .setNegativeButton("Cancel", null)
+                      .create()
+
+                  dlg.setOnShowListener {
+                      dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                          val name = nameIn.text.toString().trim()
+                          val target = linkIn.text.toString().trim()
+                          nameLayout.error = if (name.isEmpty()) "Enter a name" else null
+                          linkLayout.error = if (target.isEmpty()) "Enter a link" else null
+                          if (name.isEmpty() || target.isEmpty()) return@setOnClickListener
+
+                          if (existing == null) {
+                              links.add(Link(name, target))
+                              adapter.notifyItemInserted(links.size - 1)
+                          } else {
+                              links[index] = Link(name, target)
+                              adapter.notifyItemChanged(index)
+                          }
+                          persistLinks()
+                          dlg.dismiss()
+                      }
+                      dlg.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                          val target = linkIn.text.toString().trim()
+                          if (target.isEmpty()) {
+                              linkLayout.error = "Enter a link"
+                          } else {
+                              linkLayout.error = null
+                              testLink(target, "this link")
+                          }
+                      }
+                  }
+                  dlg.show()
+              }
+
+              // ------------------------------------------------------------ TIME
+
+              private fun setupTime() {
+                  timePreview = findViewById(R.id.time_preview)
+                  timeCountry = findViewById(R.id.time_country)
+
+                  val country = findViewById<MaterialAutoCompleteTextView>(R.id.country)
+                  country.setSimpleItems(COUNTRIES.map { it.first }.toTypedArray())
+                  country.setText(cityPrefs.getString("name", "India"), false)
+                  country.setOnItemClickListener { parent, _, pos, _ ->
+                      val picked = parent.getItemAtPosition(pos) as String
+                      val zone = COUNTRIES.first { it.first == picked }.second
+                      cityPrefs.edit().putString("name", picked).putString("zone", zone).apply()
+                      updateTimePreview()
+                      refreshTile(this, ClockTileService::class.java)
+                  }
+
+                  val switch24 = findViewById<MaterialSwitch>(R.id.switch_24h)
+                  switch24.isChecked = cityPrefs.getBoolean("h24", false)
+                  switch24.setOnCheckedChangeListener { _, checked ->
+                      cityPrefs.edit().putBoolean("h24", checked).apply()
+                      updateTimePreview()
+                      refreshTile(this, ClockTileService::class.java)
+                  }
+
+                  findViewById<View>(R.id.add_time_tile).setOnClickListener {
+                      requestTile(ClockTileService::class.java, "City Time", R.drawable.ic_nav_links)
+                  }
+              }
+
+              private fun updateTimePreview() {
+                  val zone = cityPrefs.getString("zone", "Asia/Kolkata")!!
+                  timePreview.text = formatTime(zone, cityPrefs.getBoolean("h24", false))
+                  timeCountry.text = cityPrefs.getString("name", "India")
+              }
+
+              // ------------------------------------------------------------ DATA
+
+              private fun setupData() {
+                  accessStatus = findViewById(R.id.access_status)
+                  grantAccess = findViewById(R.id.grant_access)
+                  dataPreview = findViewById(R.id.data_preview)
+
+                  grantAccess.setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                  }
+
+                  val group = findViewById<ChipGroup>(R.id.period_group)
+                  group.check(
+                      when (dataPrefs.getString("period", "today")) {
+                          "week" -> R.id.chip_week
+                          "month" -> R.id.chip_month
+                          else -> R.id.chip_today
+                      }
+                  )
+                  group.setOnCheckedStateChangeListener { _, ids ->
+                      val p = when (ids.firstOrNull()) {
+                          R.id.chip_week -> "week"
+                          R.id.chip_month -> "month"
+                          else -> "today"
+                      }
+                      dataPrefs.edit().putString("period", p).apply()
+                      updateData()
+                      refreshTile(this, DataTileService::class.java)
+                  }
+
+                  findViewById<View>(R.id.add_data_tile).setOnClickListener {
+                      requestTile(DataTileService::class.java, "Data usage", R.drawable.ic_nav_tiles)
+                  }
+              }
+
+              private fun updateData() {
+                  val ok = DataUsage.hasAccess(this)
+                  accessStatus.text = if (ok) "Usage access is on" else "Usage access is off"
+                  grantAccess.visibility = if (ok) View.GONE else View.VISIBLE
+                  if (!ok) {
+                      dataPreview.text = "Grant access to see your usage"
+                      return
+                  }
+                  val p = DataUsage.period(this)
+                  val mobile = DataUsage.bytes(this, ConnectivityManager.TYPE_MOBILE, p)
+                  val wifi = DataUsage.bytes(this, ConnectivityManager.TYPE_WIFI, p)
+                  fun f(b: Long) = if (b < 0) "—" else Formatter.formatShortFileSize(this, b)
+                  dataPreview.text = "Mobile ${f(mobile)}\nWi-Fi ${f(wifi)}"
+                  refreshTile(this, DataTileService::class.java)
+              }
+
+              // ------------------------------------------------------------ SHARED
+
+              private fun requestTile(service: Class<*>, label: String, iconRes: Int) {
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      getSystemService(StatusBarManager::class.java).requestAddTileService(
+                          ComponentName(this, service),
+                          label,
+                          Icon.createWithResource(this, iconRes),
+                          mainExecutor
+                      ) { _ -> }
+                  } else {
+                      Toast.makeText(
+                          this, "Swipe down twice, tap the pencil and drag \"$label\" in", Toast.LENGTH_LONG
+                      ).show()
+                  }
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/alltiles
+          cat > app/src/main/java/com/example/alltiles/ShortcutsSheetActivity.kt <<'EOF_FILE'
+          package com.example.alltiles
+
+          import android.content.Intent
+          import android.os.Bundle
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import com.google.android.material.bottomsheet.BottomSheetBehavior
+          import com.google.android.material.bottomsheet.BottomSheetDialog
+          import com.google.android.material.color.MaterialColors
+
+          /** Transparent screen that shows the bottom menu with your links (names only). */
+          class ShortcutsSheetActivity : AppCompatActivity() {
+
+              private lateinit var dialog: BottomSheetDialog
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
 
-                  val pm = packageManager
+                  val inflater = LayoutInflater.from(this)
                   val list = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(0, dp(16), 0, dp(24))
+                      setPadding(0, dp(20), 0, dp(20))
                   }
 
-                  val ripple = TypedValue().also {
-                      theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
+                  val links = LinkStore.load(this)
+                  if (links.isEmpty()) {
+                      list.addView(row(inflater, list, "No links yet").apply { isClickable = false })
+                  }
+                  for (link in links) {
+                      list.addView(row(inflater, list, link.name).apply {
+                          setOnClickListener {
+                              if (LinkLauncher.open(this@ShortcutsSheetActivity, link.target)) {
+                                  dialog.dismiss()
+                              } else {
+                                  Toast.makeText(
+                                      this@ShortcutsSheetActivity,
+                                      "Couldn't open ${link.name}", Toast.LENGTH_LONG
+                                  ).show()
+                              }
+                          }
+                      })
                   }
 
-                  for (item in SHORTCUTS) {
-                      val component = findActivity(item.classSuffix)
-                      val icon: Drawable? = component?.let {
-                          try { pm.getActivityIcon(it) } catch (e: Exception) { null }
+                  // divider + shortcut to the manager
+                  list.addView(View(this).apply {
+                      setBackgroundColor(
+                          MaterialColors.getColor(
+                              this@ShortcutsSheetActivity,
+                              com.google.android.material.R.attr.colorOutlineVariant, 0
+                          )
+                      )
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
+                      ).apply { setMargins(dp(28), dp(8), dp(28), dp(8)) }
+                  })
+                  list.addView(row(inflater, list, "Manage links").apply {
+                      setTextColor(
+                          MaterialColors.getColor(
+                              this@ShortcutsSheetActivity,
+                              com.google.android.material.R.attr.colorPrimary, 0
+                          )
+                      )
+                      setOnClickListener {
+                          startActivity(Intent(this@ShortcutsSheetActivity, MainActivity::class.java))
+                          dialog.dismiss()
                       }
-
-                      val row = LinearLayout(this).apply {
-                          orientation = LinearLayout.HORIZONTAL
-                          gravity = Gravity.CENTER_VERTICAL
-                          setPadding(dp(24), dp(12), dp(24), dp(12))
-                          setBackgroundResource(ripple.resourceId)
-                          isClickable = true
-                          isFocusable = true
-                          alpha = if (component != null || item.fallbackAction != null) 1f else 0.5f
-                      }
-                      val img = ImageView(this).apply {
-                          setImageDrawable(icon ?: getDrawable(R.drawable.ic_tile_shortcuts)?.mutate()?.also {
-                              it.setTint(0xFF888888.toInt())
-                          })
-                          layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-                      }
-                      val text = TextView(this).apply {
-                          this.text = item.label
-                          setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                          setPadding(dp(16), 0, 0, 0)
-                      }
-                      row.addView(img)
-                      row.addView(text)
-                      row.setOnClickListener { open(item, component) }
-                      list.addView(row)
-                  }
+                  })
 
                   dialog = BottomSheetDialog(this).apply {
-                      setContentView(list)
+                      setContentView(ScrollView(this@ShortcutsSheetActivity).apply { addView(list) })
                       setOnDismissListener { finish() }
                       behavior.state = BottomSheetBehavior.STATE_EXPANDED
                       behavior.skipCollapsed = true
@@ -491,23 +868,10 @@ jobs:
                   }
               }
 
-              private fun open(item: Shortcut, component: ComponentName?) {
-                  val intents = buildList {
-                      if (component != null) add(Intent().setComponent(component))
-                      item.fallbackAction?.let { add(Intent(it)) }
+              private fun row(inflater: LayoutInflater, parent: LinearLayout, text: String): TextView =
+                  (inflater.inflate(R.layout.item_sheet_row, parent, false) as TextView).also {
+                      it.text = text
                   }
-                  for (i in intents) {
-                      try {
-                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                          startActivity(i)
-                          dialog.dismiss()
-                          return
-                      } catch (e: Exception) {
-                          // try the next option
-                      }
-                  }
-                  Toast.makeText(this, "Can't open ${item.label} on this phone", Toast.LENGTH_LONG).show()
-              }
           }
           EOF_FILE
           mkdir -p app/src/main/java/com/example/alltiles
@@ -522,9 +886,9 @@ jobs:
               override fun onStartListening() {
                   super.onStartListening()
                   qsTile?.let {
-                      it.state = Tile.STATE_INACTIVE
-                      it.label = "Phone shortcuts"
-                      it.subtitle = "Battery, SIM, charging"
+                      it.state = Tile.STATE_INACTIVE   // "off" colour
+                      it.label = "Phone settings"
+                      it.subtitle = null               // no second line
                       it.updateTile()
                   }
               }
@@ -540,6 +904,8 @@ jobs:
           package com.example.alltiles
 
           import android.app.PendingIntent
+          import android.content.ComponentName
+          import android.content.Context
           import android.content.Intent
           import android.os.Build
           import android.service.quicksettings.TileService
@@ -556,6 +922,24 @@ jobs:
                   startActivityAndCollapse(intent)
               }
           }
+
+          /** Asks Android to refresh a tile now (after a setting changed). */
+          fun refreshTile(ctx: Context, service: Class<*>) {
+              try {
+                  TileService.requestListeningState(ctx, ComponentName(ctx, service))
+              } catch (e: Exception) {
+                  // tile not added yet - nothing to refresh
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_add.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24"
+              android:tint="?attr/colorControlNormal">
+              <path android:fillColor="@android:color/white" android:pathData="M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
+          </vector>
           EOF_FILE
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/ic_app.xml <<'EOF_FILE'
@@ -566,6 +950,42 @@ jobs:
                   android:pathData="M10,6h28a4,4 0 0 1 4,4v28a4,4 0 0 1 -4,4H10a4,4 0 0 1 -4,-4V10a4,4 0 0 1 4,-4z" />
               <path android:fillColor="#FFFFFFFF"
                   android:pathData="M12,12h10v10H12z M26,12h10v10H26z M12,26h10v10H12z M26,26h10v10H26z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_delete.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24"
+              android:tint="?attr/colorControlNormal">
+              <path android:fillColor="@android:color/white" android:pathData="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_edit.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24"
+              android:tint="?attr/colorControlNormal">
+              <path android:fillColor="@android:color/white" android:pathData="M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_nav_links.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24"
+              android:tint="?attr/colorControlNormal">
+              <path android:fillColor="@android:color/white" android:pathData="M3,13h2v-2H3v2zM3,17h2v-2H3v2zM3,9h2V7H3v2zM7,13h14v-2H7v2zM7,17h14v-2H7v2zM7,7v2h14V7H7z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_nav_tiles.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24"
+              android:tint="?attr/colorControlNormal">
+              <path android:fillColor="@android:color/white" android:pathData="M3,13h8V3H3v10zM3,21h8v-6H3v6zM13,21h8V11h-8v10zM13,3v6h8V3h-8z" />
           </vector>
           EOF_FILE
           mkdir -p app/src/main/res/drawable
@@ -595,13 +1015,528 @@ jobs:
                   android:pathData="M3,13h2v-2H3v2zM3,17h2v-2H3v2zM3,9h2V7H3v2zM7,13h14v-2H7v2zM7,17h14v-2H7v2zM7,7v2h14V7H7z" />
           </vector>
           EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="?attr/colorSurface"
+              android:orientation="vertical">
+
+              <com.google.android.material.appbar.MaterialToolbar
+                  android:id="@+id/toolbar"
+                  android:layout_width="match_parent"
+                  android:layout_height="?attr/actionBarSize"
+                  android:background="?attr/colorSurface"
+                  app:title="Links"
+                  app:titleTextAppearance="?attr/textAppearanceTitleLarge" />
+
+              <FrameLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1">
+
+                  <include
+                      android:id="@+id/tab_links"
+                      layout="@layout/tab_links"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent" />
+
+                  <include
+                      android:id="@+id/tab_tiles"
+                      layout="@layout/tab_tiles"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:visibility="gone" />
+              </FrameLayout>
+
+              <com.google.android.material.bottomnavigation.BottomNavigationView
+                  android:id="@+id/bottom_nav"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  app:menu="@menu/bottom_nav" />
+          </LinearLayout>
+          EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/dialog_link.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="vertical"
+              android:paddingStart="24dp"
+              android:paddingTop="8dp"
+              android:paddingEnd="24dp">
+
+              <com.google.android.material.textfield.TextInputLayout
+                  android:id="@+id/layout_name"
+                  style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:hint="Name">
+
+                  <com.google.android.material.textfield.TextInputEditText
+                      android:id="@+id/input_name"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:inputType="textCapWords"
+                      android:maxLines="1" />
+              </com.google.android.material.textfield.TextInputLayout>
+
+              <com.google.android.material.textfield.TextInputLayout
+                  android:id="@+id/layout_link"
+                  style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:hint="Link"
+                  app:helperText="Examples: com.android.settings/.Settings$WifiSettingsActivity, ChargeBoostActivity, android.settings.WIFI_SETTINGS, https://example.com"
+                  app:helperTextEnabled="true">
+
+                  <com.google.android.material.textfield.TextInputEditText
+                      android:id="@+id/input_link"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:inputType="textUri|textNoSuggestions" />
+              </com.google.android.material.textfield.TextInputLayout>
+          </LinearLayout>
+          EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/item_link.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <com.google.android.material.card.MaterialCardView
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              style="@style/Widget.Material3.CardView.Filled"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layout_marginBottom="8dp"
+              android:clickable="true"
+              android:focusable="true">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:paddingStart="16dp"
+                  android:paddingTop="8dp"
+                  android:paddingEnd="4dp"
+                  android:paddingBottom="8dp">
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/link_name"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:maxLines="1"
+                          android:ellipsize="end"
+                          android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                      <TextView
+                          android:id="@+id/link_target"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:maxLines="1"
+                          android:ellipsize="middle"
+                          android:textAppearance="?attr/textAppearanceBodySmall"
+                          android:textColor="?attr/colorOnSurfaceVariant" />
+                  </LinearLayout>
+
+                  <ImageButton
+                      android:id="@+id/link_edit"
+                      android:layout_width="48dp"
+                      android:layout_height="48dp"
+                      android:background="?attr/selectableItemBackgroundBorderless"
+                      android:contentDescription="Edit"
+                      android:src="@drawable/ic_edit" />
+
+                  <ImageButton
+                      android:id="@+id/link_delete"
+                      android:layout_width="48dp"
+                      android:layout_height="48dp"
+                      android:background="?attr/selectableItemBackgroundBorderless"
+                      android:contentDescription="Delete"
+                      android:src="@drawable/ic_delete" />
+              </LinearLayout>
+          </com.google.android.material.card.MaterialCardView>
+          EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/item_sheet_row.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <TextView xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:background="?attr/selectableItemBackground"
+              android:clickable="true"
+              android:focusable="true"
+              android:gravity="center_vertical"
+              android:minHeight="56dp"
+              android:paddingStart="28dp"
+              android:paddingEnd="28dp"
+              android:textAppearance="?attr/textAppearanceTitleMedium"
+              android:textColor="?attr/colorOnSurface" />
+          EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/tab_links.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:paddingStart="16dp"
+              android:paddingTop="8dp"
+              android:paddingEnd="16dp">
+
+              <com.google.android.material.card.MaterialCardView
+                  style="@style/Widget.Material3.CardView.Filled"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical"
+                      android:padding="16dp">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="Phone shortcuts tile"
+                          android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="4dp"
+                          android:text="Tap the tile in your notification tray to open the links below in a bottom menu."
+                          android:textAppearance="?attr/textAppearanceBodyMedium"
+                          android:textColor="?attr/colorOnSurfaceVariant" />
+
+                      <com.google.android.material.button.MaterialButton
+                          android:id="@+id/add_links_tile"
+                          style="@style/Widget.Material3.Button.TonalButton"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="12dp"
+                          android:text="Add tile to Quick Settings" />
+                  </LinearLayout>
+              </com.google.android.material.card.MaterialCardView>
+
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="20dp"
+                  android:text="Your links"
+                  android:textAppearance="?attr/textAppearanceTitleSmall"
+                  android:textColor="?attr/colorPrimary" />
+
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="2dp"
+                  android:layout_marginBottom="8dp"
+                  android:text="Tap a link to test it"
+                  android:textAppearance="?attr/textAppearanceBodySmall"
+                  android:textColor="?attr/colorOnSurfaceVariant" />
+
+              <FrameLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1">
+
+                  <androidx.recyclerview.widget.RecyclerView
+                      android:id="@+id/links_list"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:clipToPadding="false"
+                      android:paddingBottom="16dp" />
+
+                  <TextView
+                      android:id="@+id/links_empty"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="center"
+                      android:gravity="center"
+                      android:text="No links yet\nTap + at the top to add one"
+                      android:textAppearance="?attr/textAppearanceBodyLarge"
+                      android:textColor="?attr/colorOnSurfaceVariant"
+                      android:visibility="gone" />
+              </FrameLayout>
+          </LinearLayout>
+          EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/tab_tiles.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:clipToPadding="false"
+              android:paddingBottom="16dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:paddingStart="16dp"
+                  android:paddingTop="8dp"
+                  android:paddingEnd="16dp">
+
+                  <!-- TIME -->
+                  <com.google.android.material.card.MaterialCardView
+                      style="@style/Widget.Material3.CardView.Filled"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="vertical"
+                          android:padding="16dp">
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="Time tile"
+                              android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="4dp"
+                              android:text="Live time of a country, right in your notification tray."
+                              android:textAppearance="?attr/textAppearanceBodyMedium"
+                              android:textColor="?attr/colorOnSurfaceVariant" />
+
+                          <com.google.android.material.textfield.TextInputLayout
+                              style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="16dp"
+                              android:hint="Country">
+
+                              <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                                  android:id="@+id/country"
+                                  android:layout_width="match_parent"
+                                  android:layout_height="wrap_content"
+                                  android:inputType="none" />
+                          </com.google.android.material.textfield.TextInputLayout>
+
+                          <LinearLayout
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="8dp"
+                              android:gravity="center_vertical"
+                              android:orientation="horizontal">
+
+                              <TextView
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:text="24-hour format"
+                                  android:textAppearance="?attr/textAppearanceBodyLarge" />
+
+                              <com.google.android.material.materialswitch.MaterialSwitch
+                                  android:id="@+id/switch_24h"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content" />
+                          </LinearLayout>
+
+                          <TextView
+                              android:id="@+id/time_preview"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="12dp"
+                              android:textAppearance="?attr/textAppearanceDisplaySmall"
+                              android:textColor="?attr/colorPrimary" />
+
+                          <TextView
+                              android:id="@+id/time_country"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:textAppearance="?attr/textAppearanceBodyMedium"
+                              android:textColor="?attr/colorOnSurfaceVariant" />
+
+                          <com.google.android.material.button.MaterialButton
+                              android:id="@+id/add_time_tile"
+                              style="@style/Widget.Material3.Button.TonalButton"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="12dp"
+                              android:text="Add tile to Quick Settings" />
+                      </LinearLayout>
+                  </com.google.android.material.card.MaterialCardView>
+
+                  <!-- DATA -->
+                  <com.google.android.material.card.MaterialCardView
+                      style="@style/Widget.Material3.CardView.Filled"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="vertical"
+                          android:padding="16dp">
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="Data tile"
+                              android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="4dp"
+                              android:text="Mobile and Wi-Fi data you have used."
+                              android:textAppearance="?attr/textAppearanceBodyMedium"
+                              android:textColor="?attr/colorOnSurfaceVariant" />
+
+                          <LinearLayout
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="12dp"
+                              android:gravity="center_vertical"
+                              android:orientation="horizontal">
+
+                              <TextView
+                                  android:id="@+id/access_status"
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:textAppearance="?attr/textAppearanceBodyLarge" />
+
+                              <com.google.android.material.button.MaterialButton
+                                  android:id="@+id/grant_access"
+                                  style="@style/Widget.Material3.Button.TonalButton"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="Grant" />
+                          </LinearLayout>
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="16dp"
+                              android:text="Usage period"
+                              android:textAppearance="?attr/textAppearanceLabelLarge"
+                              android:textColor="?attr/colorOnSurfaceVariant" />
+
+                          <com.google.android.material.chip.ChipGroup
+                              android:id="@+id/period_group"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              app:selectionRequired="true"
+                              app:singleSelection="true">
+
+                              <com.google.android.material.chip.Chip
+                                  android:id="@+id/chip_today"
+                                  style="@style/Widget.Material3.Chip.Filter"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="Today" />
+
+                              <com.google.android.material.chip.Chip
+                                  android:id="@+id/chip_week"
+                                  style="@style/Widget.Material3.Chip.Filter"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="Last 7 days" />
+
+                              <com.google.android.material.chip.Chip
+                                  android:id="@+id/chip_month"
+                                  style="@style/Widget.Material3.Chip.Filter"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="This month" />
+                          </com.google.android.material.chip.ChipGroup>
+
+                          <TextView
+                              android:id="@+id/data_preview"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="12dp"
+                              android:textAppearance="?attr/textAppearanceTitleLarge"
+                              android:textColor="?attr/colorPrimary" />
+
+                          <com.google.android.material.button.MaterialButton
+                              android:id="@+id/add_data_tile"
+                              style="@style/Widget.Material3.Button.TonalButton"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="12dp"
+                              android:text="Add tile to Quick Settings" />
+                      </LinearLayout>
+                  </com.google.android.material.card.MaterialCardView>
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp"
+                      android:text="If an Add button does nothing, swipe down twice, tap the pencil icon and drag the tile in."
+                      android:textAppearance="?attr/textAppearanceBodySmall"
+                      android:textColor="?attr/colorOnSurfaceVariant" />
+              </LinearLayout>
+          </ScrollView>
+          EOF_FILE
+          mkdir -p app/src/main/res/menu
+          cat > app/src/main/res/menu/bottom_nav.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <menu xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:id="@+id/nav_links" android:icon="@drawable/ic_nav_links" android:title="Links" />
+              <item android:id="@+id/nav_tiles" android:icon="@drawable/ic_nav_tiles" android:title="Time &amp; Data" />
+          </menu>
+          EOF_FILE
+          mkdir -p app/src/main/res/menu
+          cat > app/src/main/res/menu/main.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <menu xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto">
+              <item android:id="@+id/action_add" android:icon="@drawable/ic_add"
+                  android:title="Add link" app:showAsAction="always" />
+              <item android:id="@+id/action_restore" android:title="Restore default links"
+                  app:showAsAction="never" />
+          </menu>
+          EOF_FILE
+          mkdir -p app/src/main/res/values-night
+          cat > app/src/main/res/values-night/colors.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="brand">#5FD4F5</color>
+              <color name="on_brand">#003543</color>
+          </resources>
+          EOF_FILE
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/colors.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="brand">#00677F</color>
+              <color name="on_brand">#FFFFFF</color>
+          </resources>
+          EOF_FILE
           mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/themes.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <style name="Theme.AllTiles" parent="Theme.MaterialComponents.DayNight.NoActionBar" />
+              <style name="Theme.AllTiles" parent="Theme.Material3.DayNight.NoActionBar">
+                  <item name="colorPrimary">@color/brand</item>
+                  <item name="colorOnPrimary">@color/on_brand</item>
+              </style>
 
-              <style name="Theme.AllTiles.Sheet" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+              <style name="Theme.AllTiles.Sheet" parent="Theme.Material3.DayNight.NoActionBar">
+                  <item name="colorPrimary">@color/brand</item>
+                  <item name="colorOnPrimary">@color/on_brand</item>
                   <item name="android:windowIsTranslucent">true</item>
                   <item name="android:windowBackground">@android:color/transparent</item>
                   <item name="android:backgroundDimEnabled">false</item>
