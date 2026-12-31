@@ -10,6 +10,55 @@ jobs:
       - name: Generate project files
         run: |
           set -e
+          base64 -d > debug.keystore <<'EOF_KS'
+          MIIKZgIBAzCCChAGCSqGSIb3DQEHAaCCCgEEggn9MIIJ+TCCBcAGCSqGSIb3DQEHAaCCBbEEggWt
+          MIIFqTCCBaUGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUM
+          MCsEFNHfrzHFFsgMHkz2ojw7HNfYYaz7AgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQB
+          KgQQlwZwCf/drjqX+rKF5/IrUQSCBNBuOv5bt+AGWnYCdR0x/QOf9X0aVOc2uiIRhFEBPr8awJef
+          2KvEN8jDWhMg/ubRYqGg13H+ECxCxWRIVynU4IJIwrXjFSQF/RWchnUIxgyrNY6iR30xf/asiM7J
+          WMmYmsHPQN4RUQHUEQgbpNDk0LAUf/3+IKyj1s/Nap5iSy7xi4C8bB8WXNPv0a8a9Uq6NBFrNHgE
+          8VSZQ5o7dJztLvoOuEz3s4IkSg6SK0L7O8XGzwJG2dqMMwqJMqVj9xTfZ53SgVP1wXxadzWxc983
+          gvcYMq/tjMXgyZhl4M2vrM3wiPs6lbB/sps6vqQp3vR9fyczIlVdTX8qdC/Qj/R1x8fGVJyBu/Ry
+          GTSB4eHcD31sVugQdHI42G+L7GFgLq7PxSrJ/v+70SRXBppHMIB+Q3NTxXSvdrgpAmIUdVAnKRtt
+          ho9KRAff6pl6QuaNm8VqiJccJ4CD+zMlqrjYev0IraiIAxflPUzKx6MIeAIPZs3CIuRJKIheAfM0
+          VdUNE5B1ofF33tamCGJXZrKj1cJg0V812QWDxFSOZHYjykqRJq4m2quv0EVtdQH87GLLZep7f6TV
+          TPLHhyIBI+jtopO7dZX+b6L8G2iInyPDAHz8utCznOGhYBc8dZRdT59Nb63G3y+qsw7I5VTkvR+D
+          xlLC7JjTsHirnP1At7LadkptZYkFX7tF1G0uzhFPp8AZZSwmcMjSECweAIjnxylBGyBai/qeDh7Z
+          gOb7j43Ro8KE18f8rxgQOYLCfRGWSQsKqGibFmQpAqpTzNXnqvSrwjfwbBVW/mKV8eoFn61Cbsbh
+          UbzaCQyeks+2bZS1ngDxFYdfC6UBrXCVvHoKz2qHugtXB0xHR3QGwVt3wMjyd76ASDb4Sl0TsUlf
+          25sIIGmaV8UqoKfcdBqLQRCHQ6h3IMUYL9U2zaSPzbbkPMZS7nfWNp/GqdfFP2gqOnryfc1ULT6E
+          0d/CvS/VXrjjdBxm3W1+J8jJEKoXwnFX6gQndSffYvQnDgOdrekTgHSpZY1tWd3KEtM6zwYqTfZa
+          9AWNfRK1DSqG3BSrmVg4nfHuENN1u8dAVZXPamstzAgxbKzEr7sp0prtVdOs27XbVfc1IGenNIR5
+          hW4Xzs1N7aIMfWSyrhU5Hsn6tMPVwr37cSEFctAJIWyqOprdqiOgIbF4nshq6nrhHb01Rgs+CPaw
+          onTwPQF8rFvsyn/VUGH3D1YbbPstiq/d97HFj8fWJjbIlCxJGWKyn6zlKZo1aZ6EQe6Ch6Q1rUC+
+          uwrutohYU3iXqT2Fc3Q0FkY6hiCv2GPO1rGR3CmUw2WWZ6GIX2i0ywSrPU89f81e3lt6nTfbi2Xv
+          6cROIdsp2Q//pZy6PVEjteiuREYNQkmue9gR2lcgq93YJOFNwNp4E6Clb8qBg7BWK5rxbAzzUDjK
+          xoJ8SbvuiKw8l1IXpe5g31xB75lEbxN3635YsH+t4ajLnDTi1NSyjUb5RBdMqNqk8DisQLw0GJlS
+          Fy272g9/wGyM8WR7q5feXyMhOiyvu4mB+MXA3qUajCovUiYKr4oOeCY0V38FUoxtkw0y+ic0g/B5
+          qZC0r1ZVP6pOILdML+2hgUz/wNAwIRH6amAyQwZuO/nc3FvC+K0zpdsF6CsP4Gvk5stE2lNmuO/7
+          IzFSMC0GCSqGSIb3DQEJFDEgHh4AYQBuAGQAcgBvAGkAZABkAGUAYgB1AGcAawBlAHkwIQYJKoZI
+          hvcNAQkVMRQEElRpbWUgMTc5ODY5MzEwMzUzMjCCBDEGCSqGSIb3DQEHBqCCBCIwggQeAgEAMIIE
+          FwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBS4JosMo7SDHSAj3xff
+          HRayTRK6QQICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEF1b3vAMWKwYEOSbrLOQ
+          RjWAggOgHs+f/QfmCYDdgGRAyCdyUhMq259ZMW5p0LtlU5rZn2v1AJ3fc2UgxhTuV/HUjBPeQniz
+          SwUfikOXJTlimld/fw5jQF6bM3AQuPf/X1+yAykQinTq5cTtSMtdQMvxlPobkzYFxTiWo/J0wLzJ
+          G0Q6jPfiHnh9eevbOzDUPe7XMhbWC+pzbZSZSVxAy5M2fVZXswHLWpa9Q5jHk7TAzUVgOtMajxfC
+          bKlPbI1SyLLnbRzkOxEig3RFOMDF+2OvI/5O8HYsHT+kmabyn7jI+IXR43ZOduBDH4QNIzvea64A
+          ul+XzIo5g/sLebWjOGTDqNTaOwW9XlYtNgrT2iL4yg3o7YJ0nsRQlYwGgaWu1Db//l9JQjju3kdn
+          D0Fn3be1PO2fVznZ6tH76q8m4zIpgb4AIwQdOqkSzCw6yIhRpHkOX/SNBU0+RwuDDVPqq+q1rLij
+          r803lugk20FH36HXeNYbkeroswAhNuQXZXsEleDGdatxlQQqUXqP7JDcid+vtBPTlCc7ARglvUC4
+          FpIKesHGQUd2W73SGrXlQyv9cmZUIAakQRufGtRR0/jo8dyJlhDsWSs02CQ2o3GYDUvGrZzP0eLX
+          uSE1kws2WymKEo4D8/2KKd62EdIyMeUyKF6teUGX5OX76qNPds7Q9nw0YaSs/NijnyDEGewIjq/z
+          NCkx48VSKFsQPu7eJja+mq8UGJZ+zdtvLe+P925wV0LDvuhxNOSaSmZUFsT+IbcnKjjBYfFe1K0t
+          dSg2nPR6KrLo7iXN+6SCyS1DpwTHP8yi4cMN0XL4efZeJmlNsTPHuN4oXMLFyR0Ms8TZ7jiX9lNw
+          0sEzODjeDNlR9Hck7d4Yj1FHnO4qpcovmVvHnM1CJknyNtvJPxDc2W+vhnNtkD8N/Z0JxsJWiOja
+          Bf8CmGqspGD0xlJ2txDKpZjn5VX7Hk5tyWCePyFctE8Te123uL32OM3VKajB76mhH189/XyExA10
+          zwlJSfgZ95aD1+F4sYBYr1tAoAfXgB++3dm0NYgFox2pTZf1rB+UuEjM4Wp2CbVQc2B9ZP2hrclR
+          tHScSFcxAFMlxMC2Wmcg8tdsvOisNe2TEtBUZ1BjwO1VTJjOsO+lRVS70t1QsnSY9zlsSgKrNONe
+          9MvhfOesnDn0xD6n8F+y1GP8AqTSvyyqPmbo0S6MTIUAPyf8gyTvM2upYjhjlu9psW4mZRz2xlN2
+          iqug8WpdMdThtbGxvGoFhZuGGUC9BzBNMDEwDQYJYIZIAWUDBAIBBQAEIDsslvWeoAR8P/viec6Y
+          3VLm85B0AmULL3HLxCnjS3kpBBTVjGVKQI81yi3hT/k5m70lvszSOAICJxA=
+          EOF_KS
           mkdir -p app
           cat > app/build.gradle.kts <<'EOF_FILE'
           plugins {
@@ -25,8 +74,17 @@ jobs:
                   applicationId = "com.example.alltiles"
                   minSdk = 29
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 3
+                  versionName = "1.3"
+              }
+              signingConfigs {
+                  // Same key on every build, so a new APK installs over the old one
+                  getByName("debug") {
+                      storeFile = rootProject.file("debug.keystore")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
